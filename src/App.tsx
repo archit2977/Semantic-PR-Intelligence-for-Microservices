@@ -1,6 +1,6 @@
 import { PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import mermaid from "mermaid";
-import type { AnalyzeResult, GraphNode, RiskLevel } from "../shared/types";
+import type { AnalyzeResult, GraphEdge, GraphNode, NodeType, RiskLevel } from "../shared/types";
 
 const defaultRepoPath = "C:\\Users\\archi\\PR_VISUAL\\Semantic-PR-Intelligence-for-Microservices";
 
@@ -17,12 +17,16 @@ mermaid.initialize({
 });
 
 export default function App() {
+  const [mode, setMode] = useState<"github" | "local">("github");
+  const [githubPrUrl, setGithubPrUrl] = useState("https://github.com/TB-Stealth-App/touchbase-core/pull/2");
+  const [githubToken, setGithubToken] = useState("");
   const [repoPath, setRepoPath] = useState(defaultRepoPath);
   const [baseRef, setBaseRef] = useState("main");
   const [compareRef, setCompareRef] = useState("HEAD");
   const [result, setResult] = useState<AnalyzeResult | null>(null);
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [selectedRisk, setSelectedRisk] = useState<RiskLevel | "all">("all");
 
   async function analyze() {
     setIsLoading(true);
@@ -31,11 +35,16 @@ export default function App() {
       const response = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ repoPath, baseRef, compareRef })
+        body: JSON.stringify(
+          mode === "github"
+            ? { githubPrUrl, githubToken: githubToken.trim() || undefined }
+            : { repoPath, baseRef, compareRef }
+        )
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error ?? "Analysis failed.");
       setResult(payload);
+      setSelectedRisk("all");
     } catch (analysisError) {
       setError(analysisError instanceof Error ? analysisError.message : "Analysis failed.");
     } finally {
@@ -55,11 +64,31 @@ export default function App() {
       .slice(0, 6);
   }, [result]);
 
+  const filteredFiles = useMemo(() => {
+    const files = result?.changedFiles ?? [];
+    return selectedRisk === "all" ? files : files.filter((file) => file.risk === selectedRisk);
+  }, [result, selectedRisk]);
+
+  const filteredRisks = useMemo(() => {
+    const risks = result?.risks ?? [];
+    return selectedRisk === "all" ? risks : risks.filter((risk) => risk.level === selectedRisk);
+  }, [result, selectedRisk]);
+
+  const filteredNodes = useMemo(() => {
+    const nodes = result?.nodes ?? [];
+    return selectedRisk === "all" ? nodes : nodes.filter((node) => node.type === "pr" || node.risk === selectedRisk || (node.changed && node.risk === selectedRisk));
+  }, [result, selectedRisk]);
+
+  const filteredChart = useMemo(() => {
+    if (!result) return "";
+    return buildClientMermaid(result.nodes, result.edges, selectedRisk);
+  }, [result, selectedRisk]);
+
   return (
     <main className="app-shell">
       <section className="topbar">
         <div>
-          <p className="eyebrow">Local MVP</p>
+          <p className="eyebrow">GitHub PR intelligence</p>
           <h1>Semantic PR Intelligence</h1>
         </div>
         <button className="primary-action" onClick={analyze} disabled={isLoading}>
@@ -67,53 +96,81 @@ export default function App() {
         </button>
       </section>
 
+      <section className="mode-switch" aria-label="Analysis mode">
+        <button className={mode === "github" ? "active" : ""} type="button" onClick={() => setMode("github")}>GitHub PR</button>
+        <button className={mode === "local" ? "active" : ""} type="button" onClick={() => setMode("local")}>Local refs</button>
+      </section>
+
       <section className="controls" aria-label="PR comparison controls">
-        <label>
-          Repository path
-          <input value={repoPath} onChange={(event) => setRepoPath(event.target.value)} />
-        </label>
-        <label>
-          Base
-          <input value={baseRef} onChange={(event) => setBaseRef(event.target.value)} />
-        </label>
-        <label>
-          Compare
-          <input value={compareRef} onChange={(event) => setCompareRef(event.target.value)} />
-        </label>
+        {mode === "github" ? (
+          <>
+            <label className="wide-control">
+              GitHub pull request URL
+              <input value={githubPrUrl} onChange={(event) => setGithubPrUrl(event.target.value)} placeholder="https://github.com/org/repo/pull/123" />
+            </label>
+            <label>
+              PAT optional
+              <input value={githubToken} onChange={(event) => setGithubToken(event.target.value)} placeholder="Private repo token" type="password" />
+            </label>
+          </>
+        ) : (
+          <>
+            <label>
+              Repository path
+              <input value={repoPath} onChange={(event) => setRepoPath(event.target.value)} />
+            </label>
+            <label>
+              Base
+              <input value={baseRef} onChange={(event) => setBaseRef(event.target.value)} />
+            </label>
+            <label>
+              Compare
+              <input value={compareRef} onChange={(event) => setCompareRef(event.target.value)} />
+            </label>
+          </>
+        )}
       </section>
 
       {error ? <div className="error-banner">{error}</div> : null}
 
-      <section className="summary-band">
-        <div>
+      <section className="summary-band hero-panel">
+        <div className="summary-main">
           <p className="eyebrow">Reviewer brief</p>
-          <p className="summary-copy">{result?.summary ?? "Choose a local repository and compare refs to generate an impact graph."}</p>
+          <p className="summary-copy">{result?.summary ?? "Paste a GitHub PR URL or compare local refs to generate an impact graph."}</p>
+          {result?.github ? <p className="source-copy">{result.github.owner}/{result.github.repo} #{result.github.pullNumber}: {result.github.baseRef} {"->"} {result.github.headRef}</p> : null}
         </div>
         <div className="risk-strip" aria-label="Risk counts">
-          <RiskPill level="critical" count={riskCounts.critical} />
-          <RiskPill level="high" count={riskCounts.high} />
-          <RiskPill level="medium" count={riskCounts.medium} />
-          <RiskPill level="low" count={riskCounts.low} />
+          <button className={`risk-filter all ${selectedRisk === "all" ? "active" : ""}`} type="button" onClick={() => setSelectedRisk("all")}>
+            <span>All</span>
+            <strong>{result?.changedFiles.length ?? 0}</strong>
+          </button>
+          <RiskPill level="critical" count={riskCounts.critical} selected={selectedRisk === "critical"} onSelect={setSelectedRisk} />
+          <RiskPill level="high" count={riskCounts.high} selected={selectedRisk === "high"} onSelect={setSelectedRisk} />
+          <RiskPill level="medium" count={riskCounts.medium} selected={selectedRisk === "medium"} onSelect={setSelectedRisk} />
+          <RiskPill level="low" count={riskCounts.low} selected={selectedRisk === "low"} onSelect={setSelectedRisk} />
         </div>
       </section>
 
       {result ? (
         <section className="insight-strip" aria-label="PR insight chips">
-          <InsightChip label="Changed files" value={result.changedFiles.length.toString()} />
-          <InsightChip label="Graph nodes" value={result.nodes.length.toString()} />
+          <InsightChip label="Filtered files" value={filteredFiles.length.toString()} />
+          <InsightChip label="Visible nodes" value={filteredNodes.length.toString()} />
           <InsightChip label="Graph edges" value={result.edges.length.toString()} />
+          <InsightChip label="Insight mode" value={result.insights.mode} />
           <InsightChip label="Top change" value={topChangedNodes[0]?.label ?? "None"} wide />
         </section>
       ) : null}
+
+      {result ? <InsightsPanel result={result} /> : null}
 
       <section className="workspace-grid">
         <aside className="panel">
           <div className="panel-heading">
             <h2>Changed Files</h2>
-            <span>{result?.changedFiles.length ?? 0}</span>
+            <span>{filteredFiles.length}</span>
           </div>
           <div className="file-list">
-            {(result?.changedFiles ?? []).map((file) => (
+            {filteredFiles.map((file) => (
               <article className="file-row" key={file.path}>
                 <div>
                   <strong>{file.path}</strong>
@@ -130,20 +187,20 @@ export default function App() {
           <div className="panel-heading">
             <div>
               <h2>PR Impact Graph</h2>
-              <p className="panel-subtitle">Drag to pan. Use zoom controls to inspect flow.</p>
+              <p className="panel-subtitle">{selectedRisk === "all" ? "Showing all impact signals." : `Showing ${selectedRisk} impact only.`} Drag to pan and zoom.</p>
             </div>
-            <span>{result ? `${result.nodes.length} nodes` : "Mermaid"}</span>
+            <span>{result ? `${filteredNodes.length} visible` : "Mermaid"}</span>
           </div>
-          {result ? <MermaidGraph chart={result.mermaid} nodes={result.nodes} /> : <EmptyGraph />}
+          {result ? <MermaidGraph chart={filteredChart} nodes={filteredNodes} selectedRisk={selectedRisk} /> : <EmptyGraph />}
         </section>
 
         <aside className="panel">
           <div className="panel-heading">
             <h2>Risk Focus</h2>
-            <span>{result?.risks.length ?? 0}</span>
+            <span>{filteredRisks.length}</span>
           </div>
           <div className="risk-list">
-            {(result?.risks ?? []).map((risk, index) => (
+            {filteredRisks.map((risk, index) => (
               <article className="risk-row" key={`${risk.title}-${index}`}>
                 <span className={`risk-badge ${risk.level}`}>{risk.level}</span>
                 <strong>{risk.title}</strong>
@@ -158,7 +215,32 @@ export default function App() {
   );
 }
 
-function MermaidGraph({ chart, nodes }: { chart: string; nodes: GraphNode[] }) {
+function InsightsPanel({ result }: { result: AnalyzeResult }) {
+  return (
+    <section className="ai-panel">
+      <div className="ai-summary">
+        <p className="eyebrow">Change insights</p>
+        <h2>{result.insights.executiveSummary}</h2>
+      </div>
+      <InsightList title="Reviewer Focus" items={result.insights.reviewerFocus} />
+      <InsightList title="Architecture Impact" items={result.insights.architectureImpact} />
+      <InsightList title="Questions" items={result.insights.questionsForAuthor} />
+    </section>
+  );
+}
+
+function InsightList({ title, items }: { title: string; items: string[] }) {
+  return (
+    <article className="ai-card">
+      <strong>{title}</strong>
+      <ul>
+        {items.map((item) => <li key={item}>{item}</li>)}
+      </ul>
+    </article>
+  );
+}
+
+function MermaidGraph({ chart, nodes, selectedRisk }: { chart: string; nodes: GraphNode[]; selectedRisk: RiskLevel | "all" }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(0.82);
@@ -280,7 +362,7 @@ function MermaidGraph({ chart, nodes }: { chart: string; nodes: GraphNode[] }) {
           <span><i className="legend-dot medium" /> Medium</span>
           <span><i className="legend-dot low" /> Low</span>
         </div>
-        <span>{nodes.filter((node) => node.changed).length} changed nodes</span>
+        <span>{nodes.filter((node) => node.changed).length} changed nodes {selectedRisk !== "all" ? `in ${selectedRisk}` : ""}</span>
       </div>
     </div>
   );
@@ -299,13 +381,91 @@ function InsightChip({ label, value, wide = false }: { label: string; value: str
   );
 }
 
-function RiskPill({ level, count }: { level: RiskLevel; count: number }) {
+function RiskPill({ level, count, selected, onSelect }: { level: RiskLevel; count: number; selected: boolean; onSelect: (level: RiskLevel) => void }) {
   return (
-    <div className={`risk-pill ${level}`}>
+    <button className={`risk-filter ${level} ${selected ? "active" : ""}`} type="button" onClick={() => onSelect(level)}>
       <span>{level}</span>
       <strong>{count}</strong>
-    </div>
+    </button>
   );
+}
+
+function buildClientMermaid(nodes: GraphNode[], edges: GraphEdge[], selectedRisk: RiskLevel | "all") {
+  const visibleNodes = pickClientNodes(nodes, edges, selectedRisk);
+  const visibleIds = new Set(visibleNodes.map((node) => node.id));
+  const visibleEdges = edges.filter((edge) => visibleIds.has(edge.source) && visibleIds.has(edge.target) && edge.source !== edge.target);
+  const groups: NodeType[] = ["pr", "controller", "service", "repository", "database", "client", "kafka", "config", "deployment", "model", "test", "docs", "unknown", "file"];
+  const lines = ["flowchart LR"];
+
+  for (const group of groups) {
+    const groupNodes = visibleNodes.filter((node) => node.type === group);
+    if (groupNodes.length === 0) continue;
+    if (group !== "pr") lines.push(`  subgraph ${safeId(group)}Group["${groupLabel(group)}"]`);
+    for (const node of groupNodes) {
+      const marker = node.changed ? "* " : "";
+      lines.push(`    ${safeId(node.id)}["${marker}${escapeLabel(node.label)}"]:::${node.type === "pr" ? "pr" : node.risk}`);
+    }
+    if (group !== "pr") lines.push("  end");
+  }
+
+  for (const edge of visibleEdges) {
+    lines.push(`  ${safeId(edge.source)} -->|${edge.relation}| ${safeId(edge.target)}`);
+  }
+
+  lines.push("  classDef pr fill:#111827,stroke:#111827,color:#fff;");
+  lines.push("  classDef low fill:#ecfdf5,stroke:#10b981,color:#064e3b;");
+  lines.push("  classDef medium fill:#fff7ed,stroke:#f97316,color:#7c2d12;");
+  lines.push("  classDef high fill:#fff1f2,stroke:#e11d48,color:#881337;");
+  lines.push("  classDef critical fill:#7f1d1d,stroke:#ef4444,color:#fff;");
+  return lines.join("\n");
+}
+
+function pickClientNodes(nodes: GraphNode[], edges: GraphEdge[], selectedRisk: RiskLevel | "all") {
+  const riskRank: Record<RiskLevel, number> = { low: 1, medium: 2, high: 3, critical: 4 };
+  const keep = new Set<string>(["pr"]);
+  const sorted = [...nodes].sort((a, b) => riskRank[b.risk] - riskRank[a.risk]);
+  for (const node of sorted) {
+    if (node.type === "file") continue;
+    if (selectedRisk !== "all" && node.type !== "pr" && node.risk !== selectedRisk) continue;
+    if (node.changed || selectedRisk !== "all" || riskRank[node.risk] >= riskRank.medium) keep.add(node.id);
+    if (keep.size >= (selectedRisk === "all" ? 90 : 70)) break;
+  }
+  for (const edge of edges) {
+    const source = nodes.find((node) => node.id === edge.source);
+    const target = nodes.find((node) => node.id === edge.target);
+    if (selectedRisk !== "all" && source?.type !== "pr" && target?.type !== "pr" && source?.risk !== selectedRisk && target?.risk !== selectedRisk) continue;
+    if (keep.has(edge.source) && (selectedRisk === "all" || target?.type === "pr" || target?.risk === selectedRisk)) keep.add(edge.target);
+    if (keep.has(edge.target) && (selectedRisk === "all" || source?.type === "pr" || source?.risk === selectedRisk)) keep.add(edge.source);
+  }
+  return nodes.filter((node) => keep.has(node.id) && (selectedRisk === "all" || node.type === "pr" || node.risk === selectedRisk));
+}
+
+function groupLabel(type: NodeType) {
+  const labels: Record<NodeType, string> = {
+    pr: "PR",
+    file: "Files",
+    controller: "API Controllers",
+    service: "Services",
+    repository: "Repositories",
+    kafka: "Kafka / Events",
+    client: "External Clients",
+    database: "Database",
+    config: "Config",
+    model: "Models / DTOs",
+    test: "Tests",
+    docs: "Docs",
+    deployment: "Deployment",
+    unknown: "Other Code"
+  };
+  return labels[type];
+}
+
+function safeId(value: string) {
+  return value.replace(/[^A-Za-z0-9_]/g, "_");
+}
+
+function escapeLabel(value: string) {
+  return value.replace(/"/g, "'");
 }
 
 function EmptyGraph() {

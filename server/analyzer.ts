@@ -3,6 +3,7 @@ import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import type {
+  AiInsights,
   AnalyzeRequest,
   AnalyzeResult,
   ChangedFile,
@@ -23,12 +24,22 @@ const riskRank: Record<RiskLevel, number> = {
   critical: 4
 };
 
-export async function analyzePullRequest(request: AnalyzeRequest): Promise<AnalyzeResult> {
+type AnalyzeOptions = {
+  source?: "local" | "github";
+  github?: AnalyzeResult["github"];
+};
+
+export async function analyzePullRequest(request: AnalyzeRequest, options: AnalyzeOptions = {}): Promise<AnalyzeResult> {
+  if (!request.repoPath || !request.baseRef || !request.compareRef) {
+    throw new Error("repoPath, baseRef, and compareRef are required.");
+  }
+
   const repoPath = path.resolve(request.repoPath);
   await assertGitRepo(repoPath);
 
-  const nameStatus = await git(repoPath, ["diff", "--name-status", `${request.baseRef}...${request.compareRef}`]);
-  const numstat = await git(repoPath, ["diff", "--numstat", `${request.baseRef}...${request.compareRef}`]);
+  const compareRange = `${request.baseRef}...${request.compareRef}`;
+  const nameStatus = await git(repoPath, ["diff", "--name-status", compareRange]);
+  const numstat = await git(repoPath, ["diff", "--numstat", compareRange]);
   const changedPaths = parseNameStatus(nameStatus);
   const stats = parseNumstat(numstat);
 
@@ -39,7 +50,7 @@ export async function analyzePullRequest(request: AnalyzeRequest): Promise<Analy
 
   addNode(nodes, {
     id: "pr",
-    label: "PR Changes",
+    label: options.github ? `PR #${options.github.pullNumber}` : "PR Changes",
     type: "pr",
     changed: true,
     risk: "medium",
@@ -61,18 +72,6 @@ export async function analyzePullRequest(request: AnalyzeRequest): Promise<Analy
       reasons
     });
 
-    const fileNodeId = nodeId("file", filePath);
-    addNode(nodes, {
-      id: fileNodeId,
-      label: path.basename(filePath),
-      type: "file",
-      changed: true,
-      risk: fileRisk,
-      filePath,
-      reasons
-    });
-    edges.push({ source: "pr", target: fileNodeId, relation: "changes" });
-
     const semanticNodeId = nodeId(classification.type, classification.label);
     addNode(nodes, {
       id: semanticNodeId,
@@ -83,7 +82,7 @@ export async function analyzePullRequest(request: AnalyzeRequest): Promise<Analy
       filePath,
       reasons
     });
-    edges.push({ source: fileNodeId, target: semanticNodeId, relation: "changes" });
+    edges.push({ source: "pr", target: semanticNodeId, relation: "changes" });
 
     for (const relation of inferRelations(content)) {
       const targetId = nodeId(relation.type, relation.label);
@@ -98,25 +97,28 @@ export async function analyzePullRequest(request: AnalyzeRequest): Promise<Analy
       edges.push({ source: semanticNodeId, target: targetId, relation: relation.relation });
     }
 
-    for (const finding of findRisks(filePath, content, fileRisk)) {
-      risks.push(finding);
-    }
+    risks.push(...findRisks(filePath, content, fileRisk));
   }
 
   const sortedFiles = changedFiles.sort((a, b) => riskRank[b.risk] - riskRank[a.risk]);
+  const sortedRisks = risks.sort((a, b) => riskRank[b.level] - riskRank[a.level]);
   const nodeList = Array.from(nodes.values());
-  const summary = summarize(sortedFiles, risks);
+  const summary = summarize(sortedFiles, sortedRisks);
+  const insights = await buildInsights(sortedFiles, nodeList, edges, sortedRisks, summary);
   const mermaid = toMermaid(nodeList, edges);
 
   return {
     repoPath,
     baseRef: request.baseRef,
     compareRef: request.compareRef,
+    source: options.source ?? "local",
+    github: options.github,
     changedFiles: sortedFiles,
     nodes: nodeList,
     edges,
-    risks: risks.sort((a, b) => riskRank[b.level] - riskRank[a.level]),
+    risks: sortedRisks,
     summary,
+    insights,
     mermaid
   };
 }
@@ -126,7 +128,7 @@ async function assertGitRepo(repoPath: string) {
 }
 
 async function git(cwd: string, args: string[]) {
-  const { stdout } = await execFileAsync("git", args, { cwd, maxBuffer: 1024 * 1024 * 20 });
+  const { stdout } = await execFileAsync("git", args, { cwd, maxBuffer: 1024 * 1024 * 30 });
   return stdout.trim();
 }
 
@@ -168,38 +170,55 @@ async function readOptionalFile(filePath: string) {
 
 function classifyFile(filePath: string, content: string): { type: NodeType; label: string } {
   const className = content.match(/\b(?:class|interface|record|enum)\s+([A-Z][A-Za-z0-9_]*)/)?.[1] ?? path.basename(filePath);
+  if (/README|docs\/|\.md$/i.test(filePath)) return { type: "docs", label: path.basename(filePath) };
+  if (/src\/test|Test\.java$/.test(filePath)) return { type: "test", label: className };
+  if (/\.sql$|schema|migration|db\//i.test(filePath)) return { type: "database", label: path.basename(filePath) };
+  if (/k8s\/|Dockerfile|docker-compose|serviceaccount|configmap|deployment\.ya?ml/i.test(filePath)) return { type: "deployment", label: path.basename(filePath) };
   if (/@RestController|@Controller/.test(content) || /Controller\.java$/.test(filePath)) return { type: "controller", label: className };
   if (/@Service/.test(content) || /Service\.java$/.test(filePath)) return { type: "service", label: className };
   if (/@Repository/.test(content) || /Repository\.java$/.test(filePath)) return { type: "repository", label: className };
   if (/@KafkaListener|KafkaTemplate|spring-kafka/.test(content)) return { type: "kafka", label: className };
   if (/@FeignClient|WebClient|RestTemplate/.test(content)) return { type: "client", label: className };
-  if (/schema|migration|db\/|\.sql$/i.test(filePath)) return { type: "database", label: path.basename(filePath) };
   if (/application\.(yml|yaml|properties)$|Config\.java$/.test(filePath)) return { type: "config", label: className };
+  if (/\/model\/|\/models\/|\/dto\/|Entity\.java$|DTO\.java$|Request\.java$|Response\.java$/.test(filePath)) return { type: "model", label: className };
   return { type: filePath.endsWith(".java") ? "unknown" : "file", label: className };
 }
 
 function scoreFileRisk(filePath: string, content: string, type: NodeType, churn: number): RiskLevel {
-  if (/\.sql$|db\/migration|schema/i.test(filePath)) return "critical";
-  if (/@KafkaListener|KafkaTemplate|@FeignClient/.test(content)) return "high";
-  if (type === "controller" || type === "repository" || churn > 250) return "medium";
-  if (type === "service" || /application\.(yml|yaml|properties)$/.test(filePath)) return "medium";
+  if (/secret|credential|service-account|private-key/i.test(filePath) || /PRIVATE KEY|client_secret|api[_-]?key/i.test(content)) return "critical";
+  if (type === "database") return "critical";
+  if (/@KafkaListener|KafkaTemplate|@FeignClient|WebClient|RestTemplate/.test(content)) return "high";
+  if (type === "controller" || type === "repository" || type === "deployment" || churn > 250) return "medium";
+  if (type === "service" || type === "config") return "medium";
   return "low";
 }
 
 function buildReasons(filePath: string, content: string, type: NodeType, risk: RiskLevel) {
   const reasons = [`Detected as ${type}`];
-  if (risk === "critical") reasons.push("Database/schema-level change");
+  if (risk === "critical" && type === "database") reasons.push("Database/schema-level change");
+  if (/secret|credential|service-account|private-key/i.test(filePath) || /PRIVATE KEY|client_secret|api[_-]?key/i.test(content)) reasons.push("Secret or credential-like content touched");
   if (/@KafkaListener|KafkaTemplate/.test(content)) reasons.push("Kafka contract or event flow touched");
   if (/@RequestMapping|@GetMapping|@PostMapping|@PutMapping|@DeleteMapping|@PatchMapping/.test(content)) reasons.push("HTTP endpoint touched");
   if (/@FeignClient|WebClient|RestTemplate/.test(content)) reasons.push("External service call touched");
-  if (/application\.(yml|yaml|properties)$/.test(filePath)) reasons.push("Runtime configuration touched");
+  if (type === "config") reasons.push("Runtime configuration touched");
+  if (type === "deployment") reasons.push("Deployment/runtime surface touched");
   return reasons;
 }
 
 function inferRelations(content: string): Array<{ type: NodeType; label: string; relation: RelationType; risk: RiskLevel; reason: string }> {
   const relations: Array<{ type: NodeType; label: string; relation: RelationType; risk: RiskLevel; reason: string }> = [];
-  for (const [, name] of content.matchAll(/\b([A-Z][A-Za-z0-9_]*(?:Service|Repository|Client|Producer|Consumer))\b/g)) {
-    const type = name.endsWith("Repository") ? "repository" : name.endsWith("Client") ? "client" : name.endsWith("Producer") || name.endsWith("Consumer") ? "kafka" : "service";
+  for (const [, name] of content.matchAll(/\b([A-Z][A-Za-z0-9_]*(?:Controller|Service|Repository|Client|Producer|Consumer|Config))\b/g)) {
+    const type = name.endsWith("Controller")
+      ? "controller"
+      : name.endsWith("Repository")
+        ? "repository"
+        : name.endsWith("Client")
+          ? "client"
+          : name.endsWith("Producer") || name.endsWith("Consumer")
+            ? "kafka"
+            : name.endsWith("Config")
+              ? "config"
+              : "service";
     relations.push({ type, label: name, relation: "uses", risk: type === "kafka" || type === "client" ? "high" : "medium", reason: "Referenced by changed code" });
   }
   for (const [, topic] of content.matchAll(/topics?\s*=\s*"([^"]+)"/g)) {
@@ -220,34 +239,162 @@ function dedupeRelations<T extends { type: NodeType; label: string; relation: Re
 
 function findRisks(filePath: string, content: string, level: RiskLevel): RiskFinding[] {
   const risks: RiskFinding[] = [];
-  if (level === "critical") risks.push({ level, title: "Database impact", detail: "Schema or SQL changes can affect persistence and rollback.", filePath });
+  if (/\.sql$|schema|migration|db\//i.test(filePath)) risks.push({ level: "critical", title: "Database impact", detail: "Schema or SQL changes can affect persistence and rollback.", filePath });
+  if (/secret|credential|service-account|private-key/i.test(filePath) || /PRIVATE KEY|client_secret|api[_-]?key/i.test(content)) risks.push({ level: "critical", title: "Credential exposure risk", detail: "Review whether secrets or service account material are being committed.", filePath });
   if (/@KafkaListener|KafkaTemplate/.test(content)) risks.push({ level: "high", title: "Kafka/event flow touched", detail: "Review message shape, topic names, and downstream consumers.", filePath });
   if (/@FeignClient|WebClient|RestTemplate/.test(content)) risks.push({ level: "high", title: "External dependency touched", detail: "Review API contract compatibility and timeout/failure behavior.", filePath });
   if (/@PostMapping|@PutMapping|@DeleteMapping|@PatchMapping/.test(content)) risks.push({ level: "medium", title: "Mutating endpoint touched", detail: "Review request validation, authorization, and response compatibility.", filePath });
+  if (level === "critical" && risks.length === 0) risks.push({ level, title: "Critical file touched", detail: "Review this file before merge because it matched critical risk heuristics.", filePath });
   return risks;
 }
 
 function summarize(files: ChangedFile[], risks: RiskFinding[]) {
   if (files.length === 0) return "No changed files were found for the selected comparison.";
   const highRiskCount = risks.filter((risk) => riskRank[risk.level] >= riskRank.high).length;
-  const topTypes = files.slice(0, 3).map((file) => file.path).join(", ");
-  return `This PR changes ${files.length} file${files.length === 1 ? "" : "s"}. Highest attention areas: ${topTypes}. ${highRiskCount} high-risk signal${highRiskCount === 1 ? "" : "s"} detected.`;
+  const topFiles = files.slice(0, 3).map((file) => file.path).join(", ");
+  return `This PR changes ${files.length} file${files.length === 1 ? "" : "s"}. Highest attention areas: ${topFiles}. ${highRiskCount} high-risk signal${highRiskCount === 1 ? "" : "s"} detected.`;
 }
 
 function toMermaid(nodes: GraphNode[], edges: GraphEdge[]) {
-  const lines = ["graph LR"];
-  for (const node of nodes) {
-    lines.push(`  ${safeId(node.id)}["${escapeLabel(node.label)}"]:::${nodeClass(node)}`);
+  const visibleNodes = pickVisibleNodes(nodes, edges);
+  const visibleIds = new Set(visibleNodes.map((node) => node.id));
+  const visibleEdges = edges.filter((edge) => visibleIds.has(edge.source) && visibleIds.has(edge.target) && edge.source !== edge.target);
+  const lines = ["flowchart LR"];
+  const groups: NodeType[] = ["pr", "controller", "service", "repository", "database", "client", "kafka", "config", "deployment", "model", "test", "docs", "unknown", "file"];
+
+  for (const group of groups) {
+    const groupNodes = visibleNodes.filter((node) => node.type === group);
+    if (groupNodes.length === 0) continue;
+    if (group !== "pr") lines.push(`  subgraph ${safeId(group)}Group["${groupLabel(group)}"]`);
+    for (const node of groupNodes) {
+      const marker = node.changed ? "* " : "";
+      lines.push(`    ${safeId(node.id)}["${marker}${escapeLabel(node.label)}"]:::${nodeClass(node)}`);
+    }
+    if (group !== "pr") lines.push("  end");
   }
-  for (const edge of edges) {
+
+  for (const edge of visibleEdges) {
     lines.push(`  ${safeId(edge.source)} -->|${edge.relation}| ${safeId(edge.target)}`);
   }
+
   lines.push("  classDef pr fill:#111827,stroke:#111827,color:#fff;");
-  lines.push("  classDef low fill:#ecfdf5,stroke:#059669,color:#111827;");
-  lines.push("  classDef medium fill:#fffbeb,stroke:#d97706,color:#111827;");
-  lines.push("  classDef high fill:#fff1f2,stroke:#e11d48,color:#111827;");
-  lines.push("  classDef critical fill:#450a0a,stroke:#ef4444,color:#fff;");
+  lines.push("  classDef low fill:#ecfdf5,stroke:#10b981,color:#064e3b;");
+  lines.push("  classDef medium fill:#fff7ed,stroke:#f97316,color:#7c2d12;");
+  lines.push("  classDef high fill:#fff1f2,stroke:#e11d48,color:#881337;");
+  lines.push("  classDef critical fill:#7f1d1d,stroke:#ef4444,color:#fff;");
   return lines.join("\n");
+}
+
+function pickVisibleNodes(nodes: GraphNode[], edges: GraphEdge[]) {
+  const byRisk = [...nodes].sort((a, b) => riskRank[b.risk] - riskRank[a.risk]);
+  const keep = new Set<string>(["pr"]);
+  for (const node of byRisk) {
+    if (node.type === "file") continue;
+    if (node.changed || riskRank[node.risk] >= riskRank.medium) keep.add(node.id);
+    if (keep.size >= 90) break;
+  }
+  for (const edge of edges) {
+    if (keep.has(edge.source)) keep.add(edge.target);
+    if (keep.has(edge.target)) keep.add(edge.source);
+    if (keep.size >= 110) break;
+  }
+  return nodes.filter((node) => keep.has(node.id));
+}
+
+function groupLabel(type: NodeType) {
+  const labels: Record<NodeType, string> = {
+    pr: "PR",
+    file: "Files",
+    controller: "API Controllers",
+    service: "Services",
+    repository: "Repositories",
+    kafka: "Kafka / Events",
+    client: "External Clients",
+    database: "Database",
+    config: "Config",
+    model: "Models / DTOs",
+    test: "Tests",
+    docs: "Docs",
+    deployment: "Deployment",
+    unknown: "Other Code"
+  };
+  return labels[type];
+}
+
+async function buildInsights(files: ChangedFile[], nodes: GraphNode[], edges: GraphEdge[], risks: RiskFinding[], summary: string): Promise<AiInsights> {
+  const heuristic = buildHeuristicInsights(files, nodes, edges, risks, summary);
+  const ollamaUrl = process.env.OLLAMA_URL;
+  if (!ollamaUrl) return heuristic;
+
+  try {
+    const response = await fetch(`${ollamaUrl.replace(/\/$/, "")}/api/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: process.env.OLLAMA_MODEL ?? "llama3.1",
+        stream: false,
+        format: "json",
+        prompt: `Return JSON with executiveSummary, reviewerFocus, architectureImpact, questionsForAuthor, rollbackRisks. Analyze this PR signal: ${JSON.stringify({
+          summary,
+          files: files.slice(0, 40),
+          risks: risks.slice(0, 20),
+          nodes: nodes.slice(0, 80),
+          edgeCount: edges.length
+        })}`
+      })
+    });
+    if (!response.ok) return heuristic;
+    const payload = (await response.json()) as { response?: string };
+    const parsed = JSON.parse(payload.response ?? "{}") as Partial<AiInsights>;
+    return {
+      ...heuristic,
+      mode: "ollama",
+      executiveSummary: parsed.executiveSummary ?? heuristic.executiveSummary,
+      reviewerFocus: parsed.reviewerFocus ?? heuristic.reviewerFocus,
+      architectureImpact: parsed.architectureImpact ?? heuristic.architectureImpact,
+      questionsForAuthor: parsed.questionsForAuthor ?? heuristic.questionsForAuthor,
+      rollbackRisks: parsed.rollbackRisks ?? heuristic.rollbackRisks
+    };
+  } catch {
+    return heuristic;
+  }
+}
+
+function buildHeuristicInsights(files: ChangedFile[], nodes: GraphNode[], edges: GraphEdge[], risks: RiskFinding[], summary: string): AiInsights {
+  const typeCounts = nodes.reduce<Record<string, number>>((counts, node) => {
+    counts[node.type] = (counts[node.type] ?? 0) + 1;
+    return counts;
+  }, {});
+
+  return {
+    mode: "heuristic",
+    executiveSummary: summary,
+    reviewerFocus: [
+      risks[0]?.title ? `Start with: ${risks[0].title}` : "Review the highest-churn changed files first.",
+      typeCounts.controller ? "Validate changed API endpoints and request/response compatibility." : "No obvious controller-heavy change detected.",
+      typeCounts.database ? "Review schema/data migration behavior and rollback safety." : "Database impact appears limited from static signals.",
+      typeCounts.deployment || typeCounts.config ? "Check runtime config, deployment manifests, and secret handling." : "Runtime/deployment surface appears limited."
+    ],
+    architectureImpact: [
+      `${nodes.filter((node) => node.changed).length} changed graph nodes and ${edges.length} inferred relationships.`,
+      `${typeCounts.service ?? 0} service nodes, ${typeCounts.controller ?? 0} controller nodes, ${typeCounts.repository ?? 0} repository nodes.`,
+      `${typeCounts.client ?? 0} external client nodes and ${typeCounts.kafka ?? 0} event-flow nodes detected.`
+    ],
+    riskyFiles: files
+      .filter((file) => riskRank[file.risk] >= riskRank.medium)
+      .slice(0, 8)
+      .map((file) => ({ file: file.path, reason: file.reasons.join("; "), severity: file.risk })),
+    questionsForAuthor: [
+      "Which user or business workflow is intentionally changed by this PR?",
+      "Are any API, database, config, or third-party contracts backward incompatible?",
+      "What should reviewers test manually before merge?"
+    ],
+    rollbackRisks: [
+      typeCounts.database ? "Database/schema changes may not roll back cleanly without a reverse migration." : "No direct schema rollback signal detected.",
+      typeCounts.config ? "Config changes can fail only in deployed environments if secrets/env vars are missing." : "Config rollback risk appears low.",
+      risks.length ? "High-risk files should have a targeted rollback or feature-flag plan." : "No high-risk rollback signal detected."
+    ]
+  };
 }
 
 function nodeClass(node: GraphNode) {

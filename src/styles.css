@@ -1,6 +1,6 @@
 :root {
   color: #111827;
-  background: #f6f7f9;
+  background: #eef1f5;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -10,6 +10,9 @@
 
 body {
   margin: 0;
+  background:
+    radial-gradient(circle at top left, rgba(59, 130, 246, 0.08), transparent 30%),
+    linear-gradient(180deg, #f8fafc 0%, #eef1f5 420px);
 }
 
 button,
@@ -23,7 +26,7 @@ button {
 
 .app-shell {
   min-height: 100vh;
-  padding: 22px;
+  padding: 26px;
 }
 
 .topbar {
@@ -31,8 +34,8 @@ button {
   display: flex;
   justify-content: space-between;
   gap: 16px;
-  margin: 0 auto 18px;
-  max-width: 1480px;
+  margin: 0 auto 20px;
+  max-width: 1560px;
 }
 
 .eyebrow {
@@ -51,7 +54,7 @@ p {
 }
 
 h1 {
-  font-size: 30px;
+  font-size: 34px;
   line-height: 1.15;
 }
 
@@ -60,9 +63,10 @@ h2 {
 }
 
 .primary-action {
-  background: #111827;
-  border: 1px solid #111827;
+  background: linear-gradient(135deg, #111827, #1d4ed8);
+  border: 1px solid #172554;
   border-radius: 8px;
+  box-shadow: 0 12px 24px rgba(29, 78, 216, 0.18);
   color: white;
   cursor: pointer;
   font-weight: 700;
@@ -78,9 +82,37 @@ h2 {
 .controls,
 .summary-band,
 .workspace-grid,
-.insight-strip {
+.insight-strip,
+.mode-switch,
+.ai-panel {
   margin: 0 auto;
   max-width: 1560px;
+}
+
+.mode-switch {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  display: inline-flex;
+  gap: 3px;
+  margin-bottom: 12px;
+  padding: 3px;
+}
+
+.mode-switch button {
+  background: transparent;
+  border-radius: 6px;
+  color: #475467;
+  cursor: pointer;
+  font-weight: 800;
+  min-height: 34px;
+  padding: 0 14px;
+}
+
+.mode-switch button.active {
+  background: #fff;
+  color: #111827;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 
 .controls {
@@ -89,6 +121,10 @@ h2 {
   gap: 12px;
   grid-template-columns: minmax(280px, 1fr) 180px 180px;
   margin-bottom: 14px;
+}
+
+.wide-control {
+  grid-column: span 2;
 }
 
 label {
@@ -109,6 +145,12 @@ input {
   width: 100%;
 }
 
+input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  outline: none;
+}
+
 .error-banner {
   background: #fff1f2;
   border: 1px solid #fecdd3;
@@ -122,14 +164,23 @@ input {
 
 .summary-band {
   align-items: center;
-  background: #fff;
+  background: rgba(255, 255, 255, 0.92);
   border: 1px solid #e5e7eb;
   border-radius: 8px;
+  box-shadow: 0 18px 50px rgba(15, 23, 42, 0.07);
   display: flex;
   justify-content: space-between;
   gap: 18px;
   margin-bottom: 14px;
   padding: 18px;
+}
+
+.hero-panel {
+  border-color: #dbe3ef;
+}
+
+.summary-main {
+  max-width: 960px;
 }
 
 .summary-copy {
@@ -138,16 +189,23 @@ input {
   line-height: 1.55;
 }
 
+.source-copy {
+  color: #667085;
+  font-size: 13px;
+  font-weight: 700;
+  margin-top: 8px;
+}
+
 .risk-strip {
   display: grid;
   gap: 8px;
-  grid-template-columns: repeat(4, 92px);
+  grid-template-columns: repeat(5, 92px);
 }
 
 .insight-strip {
   display: grid;
   gap: 10px;
-  grid-template-columns: 150px 150px 150px minmax(260px, 1fr);
+  grid-template-columns: 140px 140px 140px 140px minmax(260px, 1fr);
   margin-bottom: 14px;
 }
 
@@ -175,6 +233,45 @@ input {
   white-space: nowrap;
 }
 
+.risk-filter {
+  border: 1px solid;
+  border-radius: 8px;
+  cursor: pointer;
+  display: grid;
+  gap: 3px;
+  min-height: 66px;
+  padding: 9px 10px;
+  text-align: left;
+  transition: transform 120ms ease, box-shadow 120ms ease, border-color 120ms ease;
+}
+
+.risk-filter:hover,
+.risk-filter.active {
+  box-shadow: 0 12px 24px rgba(15, 23, 42, 0.12);
+  transform: translateY(-1px);
+}
+
+.risk-filter.active {
+  outline: 3px solid rgba(37, 99, 235, 0.16);
+}
+
+.risk-filter.all {
+  background: #eff6ff;
+  border-color: #60a5fa;
+  color: #1e3a8a;
+}
+
+.risk-filter span,
+.risk-badge {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.risk-filter strong {
+  font-size: 20px;
+}
+
 .risk-pill {
   border: 1px solid;
   border-radius: 8px;
@@ -197,20 +294,62 @@ input {
 .workspace-grid {
   display: grid;
   gap: 14px;
-  grid-template-columns: 330px minmax(560px, 1fr) 350px;
+  grid-template-columns: 330px minmax(620px, 1fr) 350px;
+}
+
+.ai-panel {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(320px, 1.2fr) repeat(3, minmax(220px, 1fr));
+  margin-bottom: 14px;
+}
+
+.ai-summary,
+.ai-card {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.04);
+  padding: 14px;
+}
+
+.ai-summary h2 {
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.ai-card strong {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.ai-card ul {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding-left: 18px;
+}
+
+.ai-card li {
+  color: #475467;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .panel,
 .graph-stage {
-  background: #fff;
+  background: rgba(255, 255, 255, 0.96);
   border: 1px solid #e5e7eb;
   border-radius: 8px;
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.06);
   min-height: calc(100vh - 300px);
   overflow: hidden;
 }
 
 .panel-heading {
   align-items: center;
+  background: #fff;
   border-bottom: 1px solid #e5e7eb;
   display: flex;
   justify-content: space-between;
@@ -242,11 +381,18 @@ input {
 
 .file-row,
 .risk-row {
-  border: 1px solid #edf0f3;
+  background: #fff;
+  border: 1px solid #e8edf4;
   border-radius: 8px;
   display: grid;
   gap: 8px;
   padding: 12px;
+}
+
+.file-row:hover,
+.risk-row:hover {
+  border-color: #bfdbfe;
+  box-shadow: 0 10px 20px rgba(15, 23, 42, 0.06);
 }
 
 .file-row {
@@ -317,10 +463,10 @@ input {
 
 .graph-explorer {
   background:
-    linear-gradient(#eef2f7 1px, transparent 1px),
-    linear-gradient(90deg, #eef2f7 1px, transparent 1px),
-    #fbfcfe;
-  background-size: 28px 28px;
+    linear-gradient(#edf2f7 1px, transparent 1px),
+    linear-gradient(90deg, #edf2f7 1px, transparent 1px),
+    #f8fbff;
+  background-size: 32px 32px;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -340,7 +486,7 @@ input {
 
 .graph-toolbar {
   align-items: center;
-  background: rgba(255, 255, 255, 0.94);
+  background: rgba(255, 255, 255, 0.96);
   border-bottom: 1px solid #e5e7eb;
   display: flex;
   gap: 12px;
@@ -386,7 +532,7 @@ input {
 .graph-viewport {
   cursor: grab;
   flex: 1;
-  min-height: 620px;
+  min-height: 650px;
   overflow: hidden;
   position: relative;
   touch-action: none;
@@ -413,7 +559,13 @@ input {
   display: block;
   height: auto;
   max-width: none;
-  min-width: 980px;
+  min-width: 1040px;
+}
+
+.mermaid-output .cluster rect {
+  fill: rgba(248, 250, 252, 0.8) !important;
+  stroke: #cbd5e1 !important;
+  rx: 8px;
 }
 
 .mermaid-output .node rect,
@@ -506,8 +658,13 @@ input {
 @media (max-width: 1080px) {
   .controls,
   .workspace-grid,
-  .insight-strip {
+  .insight-strip,
+  .ai-panel {
     grid-template-columns: 1fr;
+  }
+
+  .wide-control {
+    grid-column: auto;
   }
 
   .summary-band {
